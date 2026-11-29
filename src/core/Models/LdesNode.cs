@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using LdesServer.Core.Extensions;
 using LdesServer.Core.Namespaces;
 using VDS.RDF;
@@ -7,9 +10,11 @@ namespace LdesServer.Core.Models;
 
 public class LdesNode : IDisposable
 {
-    public class Info(DateTime updatedAt, TimeSpan validityPeriod, bool open)
+    internal const string RepresentationVersion = "LDES-node-v1";
+    
+    public class Info(DateTime? updatedAt, TimeSpan validityPeriod, bool open)
     {
-        public DateTime UpdatedAt { get; } = updatedAt;
+        public DateTime? UpdatedAt { get; } = updatedAt;
         public TimeSpan ValidityPeriod { get; } = validityPeriod;
         public bool Open { get; } = open;
 
@@ -19,35 +24,19 @@ public class LdesNode : IDisposable
             {
                 var maxAge = ValidityPeriod.TotalSeconds;
                 var cacheControl = $"public, max-age={maxAge:0}";
-                if (!Open) cacheControl += ", immutable";
+                if (!Open)
+                {
+                    cacheControl += ", immutable";
+                }
                 return cacheControl;
             }
         }
 
-        private static readonly string[] Months =
-            ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        
-        public string LastModified
-        {
-            get
-            {
-                var dt = UpdatedAt;
-                var dow = dt.DayOfWeek.ToString().Substring(0, 3);
-                var lastModified = $"{dow}, {dt.Day:00} {Months[dt.Month-1]} {dt.Year:0000} {dt.Hour:00}:{dt.Minute:00}:{dt.Second:00} GMT";
-                return lastModified;
-            }
-        }
+        public string? LastModified => UpdatedAt is { Kind: not DateTimeKind.Unspecified } date
+            ? date.ToUniversalTime().ToString("R", CultureInfo.InvariantCulture)
+            : null;
 
-        private static string CreateMd5(string input)
-        {
-            // Use input string to calculate MD5 hash
-            using System.Security.Cryptography.MD5 md5 = System.Security.Cryptography.MD5.Create();
-            var inputBytes = System.Text.Encoding.ASCII.GetBytes(input);
-            var hashBytes = md5.ComputeHash(inputBytes);
-            return Convert.ToHexString(hashBytes);
-        }
-        
-        public string ETag => CreateMd5(UpdatedAt.ToString("O"));
+        public string ETag { get; internal set; } = string.Empty;
     }
 
     private readonly IGraph _graph;
@@ -58,11 +47,15 @@ public class LdesNode : IDisposable
     private readonly IUriNode _treeMemberPredicate;
 
     // Create an LDES node
-    public LdesNode(IGraph graph, IEnumerable<Member> members, Info metadata)
+    public LdesNode(IGraph graph, IEnumerable<Member> members, Info metadata, string? nodeUri, IEnumerable<PageRelation>? relations,
+        IEnumerable<string>? viewUris = null)
     {
         _graph = graph;
-        _members = members;
-        Metadata = metadata;
+        _members = [.. members];
+        Metadata = new Info(metadata.UpdatedAt, metadata.ValidityPeriod, metadata.Open)
+        {
+            ETag = CreateETag(nodeUri, _members, relations ?? [], viewUris ?? [], metadata.Open)
+        };
 
         var rdfType = graph.CreateUriNode(QNames.rdf.type);
         var ldesEventStream = graph.CreateUriNode(QNames.ldes.EventStream);
@@ -80,17 +73,36 @@ public class LdesNode : IDisposable
         if (!metadata.Open)
         {
             var treeNode = graph.CreateUriNode(QNames.tree.Node);
-            if (graph.GetSubjectByPredicateObject(rdfType, treeNode) is IUriNode nodeUri)
+            if (graph.GetSubjectByPredicateObject(rdfType, treeNode) is IUriNode treeNodeUri)
             {
                 var ldesImmutable = graph.CreateUriNode(QNames.ldes.immutable);
-                graph.Assert(new Triple(nodeUri, ldesImmutable, new BooleanNode(true)));
+                graph.Assert(new Triple(treeNodeUri, ldesImmutable, new BooleanNode(true)));
             }
         }
+    }
+
+    public LdesNode(IGraph graph, IEnumerable<Member> members, Info metadata)
+        : this(graph, members, metadata, null, null)
+    {
     }
 
     public void Dispose() => _graph.Dispose();
 
     public Info Metadata { get; }
+
+    private static string CreateETag(string? nodeUri, IEnumerable<Member> members,
+        IEnumerable<PageRelation> relations, IEnumerable<string> viewUris, bool open)
+    {
+        var records = members.Select(x => "M" + Field(x.MemberId))
+            .Concat(relations.Select(x => "R" + Field(x.Link) + Field(x.Type) + Field(x.Path) + Field(x.Value)))
+            .Concat(viewUris.Select(x => "V" + Field(x)))
+            .OrderBy(x => x, StringComparer.Ordinal);
+        var input = RepresentationVersion + Field(nodeUri) + (open ? "T" : "F") + string.Concat(records.Select(Field));
+        return $"W/\"{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input)))}\"";
+
+        static string Field(string? value) => value is null ? "-1:" :
+            Encoding.UTF8.GetByteCount(value).ToString(CultureInfo.InvariantCulture) + ":" + value;
+    }
 
     private IEnumerable<Triple> FlattenEntity(Member member, UriNode memberUri, UriNode entityUri)
     {

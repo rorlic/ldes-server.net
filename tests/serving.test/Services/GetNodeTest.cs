@@ -1,11 +1,13 @@
 using System.Data;
 using System.Text;
+using LdesServer.Core.Extensions;
 using LdesServer.Core.Interfaces;
 using LdesServer.Core.Models;
 using LdesServer.Core.Models.Configuration;
 using LdesServer.Serving.Services;
 using LdesServer.Serving.Test.Extensions;
 using FluentAssertions;
+using Microsoft.AspNetCore.Http;
 using Moq;
 using VDS.RDF;
 using Xunit.Abstractions;
@@ -100,15 +102,49 @@ public class GetNodeTest(ITestOutputHelper helper)
 
         var pageRepositoryMock = new Mock<IPageRepository>();
         var page = new Page { Name = PageName, Root = true, Open = false, Assigned = 250 };
-        setupPageLookup?.Invoke(pageRepositoryMock, transaction.Object);
         pageRepositoryMock.Setup(x => x.GetPageAsync(transaction.Object, collection, View.DefaultName, PageName))
             .ReturnsAsync(page);
+        setupPageLookup?.Invoke(pageRepositoryMock, transaction.Object);
 
         return new NodeService(new ServingConfiguration(), serviceProvider.Object, collectionRepositoryMock.Object,
             viewRepositoryMock.Object, pageRepositoryMock.Object);
     }
 
     #endregion
+
+    [Fact]
+    public async Task PageAndViewUsePageUpdatedAtForLastModified()
+    {
+        var view = new View { Name = View.DefaultName };
+        var page = new Page { Name = PageName, Root = true, Open = true, Assigned = 0, UpdatedAt = new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc) };
+        var sut = CreateSystemUnderTest(
+            setupViewLookup: (m, t, c) => m.Setup(x => x.GetCollectionViewAsync(t, c, view.Name)).ReturnsAsync(view),
+            setupPageLookup: (m, t) =>
+            {
+                m.Setup(x => x.GetDefaultBucketRootPageAsync(t, view)).ReturnsAsync(page);
+                m.Setup(x => x.GetPageAsync(t, It.IsAny<Collection>(), View.DefaultName, PageName)).ReturnsAsync(page);
+            });
+
+        using var stream = await sut.GetEventStreamAsync(CollectionName);
+        using var viewNode = await sut.GetViewAsync(CollectionName, View.DefaultName);
+        using var pageNode = await sut.GetPageAsync(CollectionName, View.DefaultName, PageName);
+        stream.Should().NotBeNull();
+        viewNode.Should().NotBeNull();
+        pageNode.Should().NotBeNull();
+        stream!.Metadata.LastModified.Should().BeNull();
+        viewNode!.Metadata.LastModified.Should().Be("Tue, 02 Jan 2024 03:04:05 GMT");
+        pageNode!.Metadata.LastModified.Should().Be("Tue, 02 Jan 2024 03:04:05 GMT");
+
+        foreach (var node in new[] { viewNode, pageNode })
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Method = "GET";
+            context.Request.Headers.IfModifiedSince = "Tue, 02 Jan 2024 03:04:05 GMT";
+            context.HandleNodeConditionalRequest(node, "test").Should().BeTrue();
+            context.Response.Headers.LastModified.ToString().Should().Be("Tue, 02 Jan 2024 03:04:05 GMT");
+            context.Response.StatusCode.Should().Be(StatusCodes.Status304NotModified);
+        }
+    }
 
     [Fact]
     public async Task EventStreamContainsTheBaseUrl()

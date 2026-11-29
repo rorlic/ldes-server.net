@@ -38,7 +38,8 @@ public abstract class StoreOutputFormatterBase : TextOutputFormatter
                 break;
             case LdesNode n:
             {
-                context.HttpContext.Response.Headers.ExtendWith(n.Metadata);
+                if (context.HttpContext.HandleNodeConditionalRequest(n, "store")) 
+                    return Task.CompletedTask;
                 store = n.Store;
                 break;
             }
@@ -54,6 +55,7 @@ public abstract class StoreOutputFormatterBase : TextOutputFormatter
         }
         finally
         {
+            if (thing is LdesNode) store.Dispose();
             (thing as IDisposable)?.Dispose();
         }
 

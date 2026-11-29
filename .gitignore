@@ -42,3 +42,6 @@ bld/
 msbuild.log
 msbuild.err
 msbuild.wrn
+
+# AI stuff
+.junie

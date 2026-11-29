@@ -1,6 +1,5 @@
 using System.Text;
 using LdesServer.Core.Extensions;
-using LdesServer.Core.InputFormatters;
 using LdesServer.Core.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Formatters;
@@ -36,14 +35,20 @@ public class NodeAsTreeProfileOutputFormatter : TextOutputFormatter
         if (context.Object is not LdesNode node) return;
 
         var httpResponse = context.HttpContext.Response;
-        context.HttpContext.Response.Headers.ExtendWith(node.Metadata);
-
         var contentType = httpResponse.ContentType;
         var mediaType = MediaTypeHeaderValue.Parse(contentType);
-        switch (mediaType.MediaType.ToString())
+        var type = mediaType.MediaType.ToString().ToLowerInvariant();
+        if (type is TriplesContentType or QuadsContentType)
+        {
+            RemoveExistingProfiles(mediaType);
+            httpResponse.ContentType = mediaType + ProfilePostfix;
+        }
+        if (context.HttpContext.HandleNodeConditionalRequest(node, "tree")) return;
+        using var ownedNode = node;
+
+        switch (type)
         {
             case TriplesContentType:
-                httpResponse.ContentType += ProfilePostfix;
                 foreach (var t in node.Triples)
                 {
                     var formatted = _formatter.Format(t);
@@ -53,7 +58,6 @@ public class NodeAsTreeProfileOutputFormatter : TextOutputFormatter
                 break;
             case QuadsContentType:
             {
-                httpResponse.ContentType += ProfilePostfix;
                 foreach (var q in node.Quads)
                 {
                     var formatted = _formatter.Format(q.AsTriple(), q.Graph);
@@ -64,6 +68,15 @@ public class NodeAsTreeProfileOutputFormatter : TextOutputFormatter
             }
             default:
                 throw new NotSupportedException($"Unsupported content type: {contentType}.");
+        }
+
+        return;
+
+        void RemoveExistingProfiles(MediaTypeHeaderValue mediaTypeHeaderValue)
+        {
+            for (var index = mediaTypeHeaderValue.Parameters.Count - 1; index >= 0; index--)
+                if (string.Equals(mediaTypeHeaderValue.Parameters[index].Name.Value, "profile", StringComparison.OrdinalIgnoreCase))
+                    mediaTypeHeaderValue.Parameters.RemoveAt(index);
         }
     }
 }

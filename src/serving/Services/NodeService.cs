@@ -61,7 +61,8 @@ public class NodeService(
             .ToArray();
         g.WithViewReferences(eventStream, viewNodes);
 
-        return CreateLdesNode(g, [], true, DateTime.UtcNow);
+        return CreateLdesNode(g, [], true, null, "stream", 
+            eventStream.Uri.AbsoluteUri, [], [.. viewNodes.Select(x => x.Uri.AbsoluteUri)]);
     }
 
     public async Task<LdesNode?> GetViewAsync(string collectionName, string viewName)
@@ -85,7 +86,7 @@ public class NodeService(
         // Add node (page)
         var pagePrefix = $"{collectionName}/{viewName}/";
         var pageNode = g.CreateUriNode(new Uri($"{collectionName}/{viewName}", UriKind.Relative));
-        var relations = await pageRepository.GetPageRelationsAsync(transaction, page).ConfigureAwait(false);
+        var relations = (await pageRepository.GetPageRelationsAsync(transaction, page).ConfigureAwait(false)).ToArray();
         g.WithNode(pageNode).WithNodeRelations(pageNode, pagePrefix, relations);
         if (viewName == View.DefaultName) g.WithEventSource(pageNode);
 
@@ -94,9 +95,10 @@ public class NodeService(
         g.WithViewReference(AddEventStream(g, collectionDefinition), pageNode);
 
         // Add members as-is and let the LDES node format itself, e.g. for TREE profile specification (https://treecg.github.io/specification/profile) 
-        var members = await pageRepository.GetPageMembersAsync(transaction, page).ConfigureAwait(false);
+        var members = (await pageRepository.GetPageMembersAsync(transaction, page).ConfigureAwait(false)).ToArray();
 
-        return CreateLdesNode(g, members, page.Open, page.UpdatedAt);
+        return CreateLdesNode(g, members, page.Open, page.UpdatedAt, "view", 
+            pageNode.Uri.AbsoluteUri, relations, []);
     }
 
     public async Task<LdesNode?> GetPageAsync(string collectionName, string viewName, string pageName)
@@ -116,7 +118,7 @@ public class NodeService(
         // Add node (page)
         var pagePrefix = $"{collectionName}/{viewName}/";
         var pageNode = g.CreateUriNode(new Uri($"{pagePrefix}{pageName}", UriKind.Relative));
-        var relations = await pageRepository.GetPageRelationsAsync(transaction, page).ConfigureAwait(false);
+        var relations = (await pageRepository.GetPageRelationsAsync(transaction, page).ConfigureAwait(false)).ToArray();
         g.WithNode(pageNode).WithNodeRelations(pageNode, pagePrefix, relations);
 
         // add event stream (collection)
@@ -124,15 +126,17 @@ public class NodeService(
         g.WithViewReference(AddEventStream(g, collectionDefinition), pageNode);
 
         // Add members as-is and let the LDES node format itself, e.g. for TREE profile specification (https://treecg.github.io/specification/profile) 
-        var members = await pageRepository.GetPageMembersAsync(transaction, page).ConfigureAwait(false);
+        var members = (await pageRepository.GetPageMembersAsync(transaction, page).ConfigureAwait(false)).ToArray();
 
-        return CreateLdesNode(g, members, page.Open, page.UpdatedAt);
+        return CreateLdesNode(g, members, page.Open, page.UpdatedAt, "page", 
+            pageNode.Uri.AbsoluteUri, relations, []);
     }
 
-    private LdesNode CreateLdesNode(IGraph g, IEnumerable<Member> members, bool open, DateTime updatedAt)
+    private LdesNode CreateLdesNode(IGraph g, IEnumerable<Member> members, bool open, DateTime? updatedAt,
+        string nodeKind, string nodeUri, IEnumerable<PageRelation> relations, IEnumerable<string> viewUris)
     {
         var maxAge = open ? servingConfiguration.MaxAge : servingConfiguration.MaxAgeImmutable;
         return new LdesNode(g.WithoutCustomDefinition(), members,
-            new LdesNode.Info(updatedAt, TimeSpan.FromSeconds(maxAge), open));
+            new LdesNode.Info(updatedAt, TimeSpan.FromSeconds(maxAge), open), nodeUri, relations, viewUris);
     }
 }

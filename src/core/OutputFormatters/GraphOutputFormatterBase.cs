@@ -16,11 +16,11 @@ public abstract class GraphOutputFormatterBase : TextOutputFormatter
 
     protected override bool CanWriteType(Type? type)
     {
-        return typeof(IGraph).IsAssignableFrom(type) || 
-               typeof(ITripleStore).IsAssignableFrom(type) || 
+        return typeof(IGraph).IsAssignableFrom(type) ||
+               typeof(ITripleStore).IsAssignableFrom(type) ||
                type == typeof(LdesNode);
     }
-    
+
     public override Task WriteResponseBodyAsync(OutputFormatterWriteContext context, Encoding selectedEncoding)
     {
         var rdfWriter = CreateWriter();
@@ -29,8 +29,9 @@ public abstract class GraphOutputFormatterBase : TextOutputFormatter
         {
             if (thing is LdesNode node)
             {
+                if (context.HttpContext.HandleNodeConditionalRequest(node, "graph")) return Task.CompletedTask;
+                using var ownedNode = node;
                 thing = node.Graph;
-                context.HttpContext.Response.Headers.ExtendWith(node.Metadata);
             }
             else if (thing is ITripleStore store)
             {
@@ -38,12 +39,13 @@ public abstract class GraphOutputFormatterBase : TextOutputFormatter
                 g.Assert(store.Triples);
                 store.Dispose();
                 thing = g;
-            } 
-            
+            }
+
             using var graph = thing as IGraph;
             var textWriter = context.WriterFactory(context.HttpContext.Response.Body, selectedEncoding);
             rdfWriter.Save(graph, textWriter);
         }
+
         return Task.CompletedTask;
     }
 
